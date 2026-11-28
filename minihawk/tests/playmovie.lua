@@ -29,49 +29,56 @@ local function finish(status, detail)
 	client.exit()
 end
 
-local jobPath = os.getenv("MINIHAWK_JOB")
-if jobPath == nil then
-	error("MINIHAWK_JOB env var not set")
-end
-local job = {}
-for line in io.lines(jobPath) do
-	local k, v = line:match("^([^=]+)=(.*)$")
-	if k then job[k] = v end
-end
-meta.metaPath = job.meta
-
-if emu.getsystemid() ~= "NES" then
-	finish("ERROR", "wrong system id: " .. tostring(emu.getsystemid()))
-end
-if not movie.isloaded() then
-	finish("ERROR", "no movie loaded")
-end
-meta.movieframes = movie.length()
-
-pcall(function() client.speedmode(6400) end)
-pcall(function() client.invisibleemulation(true) end)
-
--- Play to the end of the log. The movie is a project's, which TAStudio plays,
--- and its mode does not turn to FINISHED there: count the frames instead.
-local length = movie.length()
-local guard = length + 1000
-local advanced = 0
-while emu.framecount() < length do
-	emu.frameadvance()
-	advanced = advanced + 1
-	if advanced > guard then
-		finish("ERROR", "movie did not finish after " .. advanced .. " frames")
+local function main()
+	local jobPath = os.getenv("MINIHAWK_JOB")
+	if jobPath == nil then
+		error("MINIHAWK_JOB env var not set")
 	end
+	local job = {}
+	for line in io.lines(jobPath) do
+		local k, v = line:match("^([^=]+)=(.*)$")
+		if k then job[k] = v end
+	end
+	meta.metaPath = job.meta
+
+	if emu.getcorename() ~= "quickerNES" then
+		finish("ERROR", "wrong core: " .. tostring(emu.getcorename()))
+	end
+	if not movie.isloaded() then
+		finish("ERROR", "no movie loaded")
+	end
+	meta.movieframes = movie.length()
+
+	pcall(function() client.speedmode(6400) end)
+	pcall(function() client.invisibleemulation(true) end)
+
+	-- Play to the end of the log. The movie is a project's, which TAStudio plays,
+	-- and its mode does not turn to FINISHED there: count the frames instead.
+	local length = movie.length()
+	local guard = length + 1000
+	local advanced = 0
+	while emu.framecount() < length do
+		emu.frameadvance()
+		advanced = advanced + 1
+		if advanced > guard then
+			finish("ERROR", "movie did not finish after " .. advanced .. " frames")
+		end
+	end
+
+	meta.frames = emu.framecount()
+	meta.lag = emu.lagcount()
+
+	local ram = memory.read_bytes_as_array(0, 0x800, "RAM")
+	local chunks = {}
+	for i = 1, #ram do
+		chunks[i] = string.char(ram[i])
+	end
+	writeAll(job.out, table.concat(chunks))
+
+	finish("OK", "")
 end
 
-meta.frames = emu.framecount()
-meta.lag = emu.lagcount()
-
-local ram = memory.read_bytes_as_array(0, 0x800, "RAM")
-local chunks = {}
-for i = 1, #ram do
-	chunks[i] = string.char(ram[i])
+local ok, err = xpcall(main, debug.traceback)
+if not ok then
+	finish("ERROR", (tostring(err):gsub("%s+", " ")))
 end
-writeAll(job.out, table.concat(chunks))
-
-finish("OK", "")
