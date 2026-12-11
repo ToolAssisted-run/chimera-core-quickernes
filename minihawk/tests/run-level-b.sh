@@ -236,10 +236,15 @@ complete_test_job() { # slot index
 		results+=("$name|NOGOLDEN|")
 		return
 	fi
-	if cmp -s "$out_file" "$golden_file"; then
-		results+=("$name|PASS|$frames frames in ${secs}s")
-	else
+	if ! cmp -s "$out_file" "$golden_file"; then
 		results+=("$name|FAIL|$frames frames in ${secs}s (RAM mismatch)")
+	# A state stored after frames run undrawn, as a Turbo seek runs them, must be
+	# the same bytes as one stored after them drawn (Chimera's docs/gates.md).
+	elif ! "$repo_root/build/dll/chimera-run" --project "$run_dir/$name.project/$name.chimeraProject" \
+		"$core_package" --check-turbo-states 300,1000,2000 > "$run_dir/$name.turbo.log" 2>&1; then
+		results+=("$name|FAIL|turbo states differ (see tests/work/run/$name.turbo.log)")
+	else
+		results+=("$name|PASS|$frames frames in ${secs}s, turbo states the same")
 	fi
 }
 

@@ -292,7 +292,13 @@ For each test it starts `<chimera>/build/meson-linux/source/ui/chimera` with
 `--headless`, the package, the test's committed movie
 (`movies/<test>.chimeraProject`) and the rom, plays the movie to its end, and
 compares the final 2 KB of RAM byte for byte with
-`goldens/levelB/<test>.simple.ram.bin`. It needs no display.
+`goldens/levelB/<test>.simple.ram.bin`. It needs no display. A test whose
+RAM matches then runs Chimera's turbo states check
+(`chimera-run --check-turbo-states 300,1000,2000` on the same project): a
+state stored on those frames after playing them without drawing, as a Turbo
+seek plays them, must be the same bytes as one stored after playing them
+drawn. The test fails when it is not, and the log
+`work/run/<test>.turbo.log` names the memory that differs.
 
 The default set is `free`: `sprilo.anyPercent` and
 `novaTheSquirrel.anyPercent`, whose roms are in `suite/roms`. This is what CI

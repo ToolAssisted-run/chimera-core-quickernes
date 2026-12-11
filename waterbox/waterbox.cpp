@@ -41,17 +41,24 @@ namespace
 	constexpr int MaxSamplesPerFrame = 4096;
 
 	quickerNES::Emu *g_emu = nullptr;
-	uint32_t g_video[FbWidth * FbHeight];
+	/* The pictures: what the PPU draws (one byte a pixel) and the BGRA copy
+	 * handed to the host. Both are output only - every frame draws all 240
+	 * rows again, and nothing in the machine reads them - so they are in
+	 * memory no savestate holds. In a state they would hold the last picture
+	 * drawn, which after a Turbo seek is an older frame's, and the state would
+	 * not be the bytes of one stored on the same frame drawn. */
+	ECL_INVISIBLE uint8_t g_pixels[VideoBufferSize];
+	ECL_INVISIBLE uint32_t g_video[FbWidth * FbHeight];
 	int16_t g_audio[MaxSamplesPerFrame];
 	int g_audioSamples = 0;
 	uint32_t g_palette[512];
 	int g_joypadReadThisFrame = 0;
 
 	/* Turbo. The host sets this to 0 when nobody is going to look at the frame
-	 * (seeking, fast-forward), and the PPU stops writing pixels. It is host
-	 * policy rather than machine state, so it lives outside the savestate: a
-	 * state taken while seeking must not put the machine back into turbo when
-	 * it is loaded to be looked at. */
+	 * (seeking, fast-forward), and the frame is not copied out as BGRA. It is
+	 * host policy rather than machine state, so it lives outside the
+	 * savestate: a state taken while seeking must not put the machine back
+	 * into turbo when it is loaded to be looked at. */
 	ECL_INVISIBLE int g_render = 1;
 
 	/* ---- controller ports ----
@@ -206,9 +213,7 @@ ECL_EXPORT int Init(void)
 	if (!mem) { free(rom); return 0; }
 	g_emu = new (mem) quickerNES::Emu();
 
-	auto *videoBuffer = (uint8_t *)malloc(VideoBufferSize);
-	if (!videoBuffer) { free(rom); return 0; }
-	g_emu->set_pixels(videoBuffer, FbWidth + 8);
+	g_emu->set_pixels(g_pixels, FbWidth + 8);
 
 	if (g_emu->load_ines(rom, romLen)) { free(rom); return 0; }  // returns an error string
 	free(rom);
@@ -402,12 +407,13 @@ ECL_EXPORT void FrameAdvance(uint64_t input)
 	const uint32_t latch = (g_controllerType == quickerNES::Core::controllerType_t::arkanoidNES_t
 		|| g_controllerType == quickerNES::Core::controllerType_t::arkanoidFamicom_t)
 		? arkanoidLatch(arkPosition) : 0;
-	/* quickerNES has carried a render-off path for years and keeps it honest:
-	 * with no pixel buffer the PPU still runs its sprite-zero-hit detection
-	 * through a mini offscreen buffer, and the sprite-overflow flag never
-	 * depended on drawing at all. So the 6502 sees the same $2002 either way,
-	 * which is the whole requirement. */
-	g_emu->set_rendering(g_render);
+	/* The PPU draws every frame, in Turbo too. quickerNES can skip drawing
+	 * (set_rendering), and the 6502 sees the same $2002 either way, but the
+	 * PPU then leaves its own pointers and scratch (the pixel pointers,
+	 * next_sprites_scanline, the sprite-zero-hit buffer) different from a
+	 * drawn frame's, so a state stored during a Turbo seek would not be the
+	 * bytes of one stored on the same frame played drawn (2026-12-11). Turbo
+	 * skips only the BGRA copy below. */
 	g_emu->emulate_frame(pad1, pad2, latch, arkFire);
 
 	// Lag detection: a frame that never polled the joypad is a lag frame. The
@@ -415,9 +421,8 @@ ECL_EXPORT void FrameAdvance(uint64_t input)
 	// zero, not against the previous frame's value.
 	g_joypadReadThisFrame = (g_emu->get_joypad_read_count() != 0);
 
-	// Video: map the paletted frame into BGRA. In turbo there is nothing to
-	// map - the buffer keeps the last frame that was drawn, which is what the
-	// video hardware would be scanning out anyway.
+	// Video: map the paletted frame into BGRA. In turbo nobody looks, so
+	// nothing is mapped and the buffer keeps the last frame that was drawn.
 	if (g_render)
 	{
 		const int pitch = g_emu->frame().pitch;
@@ -434,8 +439,10 @@ ECL_EXPORT void FrameAdvance(uint64_t input)
 
 /* Turbo (optional guest ABI group): while off the core must produce no picture
  * and must otherwise be exactly the machine it would have been. run-gate.sh's
- * turbo leg is the proof - N unrendered frames plus one rendered one come out
- * byte for byte the same machine, and the same picture, as N+1 drawn ones. */
+ * turbo leg checks the machine and the pictures after undrawn frames are the
+ * ones drawn frames give; Chimera's --check-turbo-states, in run-level-b.sh,
+ * checks that a state stored after undrawn frames is the same bytes as one
+ * stored after the same frames drawn. */
 ECL_EXPORT void SetRenderingEnabled(int on) { g_render = on != 0; }
 
 ECL_EXPORT uint32_t *GetVideoBgra(void) { return g_video; }
